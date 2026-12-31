@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import bcrypt from "bcryptjs";
 import { User, type IUserDocument } from "../models/User.model.js";
 import { signToken } from "../utils/jwt.js";
@@ -124,4 +125,75 @@ export async function signInUser(input: SignInInput): Promise<AuthResponse> {
   const token = signToken(String(user._id));
 
   return { token, user: toAuthUser(user) };
+}
+
+export interface ResetPasswordDevInput {
+  email: string;
+}
+
+export interface ResetPasswordDevResponse {
+  email: string;
+  newPassword: string;
+  message: string;
+}
+
+function validateResetPasswordDevInput(input: ResetPasswordDevInput) {
+  const errors: Record<string, string[]> = {};
+
+  if (!input.email?.trim()) {
+    errors.email = ["Email is required"];
+  } else if (!EMAIL_REGEX.test(input.email)) {
+    errors.email = ["Enter a valid email address"];
+  }
+
+  if (Object.keys(errors).length > 0) {
+    throw new AppError(422, "Validation failed", errors);
+  }
+}
+
+function generateDevPassword(): string {
+  const chars =
+    "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%";
+  const bytes = crypto.randomBytes(12);
+  let password = "";
+  for (let i = 0; i < 12; i += 1) {
+    password += chars[bytes[i]! % chars.length];
+  }
+  return password;
+}
+
+/**
+ * Development-only reset: returns the new password in the response (no email).
+ * Disabled in production unless ALLOW_DEV_PASSWORD_RESET=true.
+ */
+export async function resetPasswordDev(
+  input: ResetPasswordDevInput
+): Promise<ResetPasswordDevResponse> {
+  const allowInProduction = process.env.ALLOW_DEV_PASSWORD_RESET === "true";
+  if (process.env.NODE_ENV === "production" && !allowInProduction) {
+    throw new AppError(
+      403,
+      "Password reset is not available in production"
+    );
+  }
+
+  validateResetPasswordDevInput(input);
+
+  const email = input.email.trim().toLowerCase();
+  const user = await User.findOne({ email });
+
+  if (!user) {
+    throw new AppError(404, "No account found with this email");
+  }
+
+  const newPassword = generateDevPassword();
+  user.password = await bcrypt.hash(newPassword, 12);
+  await user.save();
+
+  return {
+    email,
+    newPassword,
+    message:
+      "Development reset: your new password is shown below. It was not emailed. Sign in and change it when a production reset flow is available.",
+  };
 }
